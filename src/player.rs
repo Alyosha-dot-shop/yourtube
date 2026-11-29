@@ -33,6 +33,8 @@ const END_MARGIN: f64 = 20.0;
 const ASK_SECTION: &str = "yourtube-ask";
 /// What Enter sends back to us during an offer (arrives as a `client-message` event).
 const SKIP_MESSAGE: &str = "yourtube-skip";
+/// ffmpeg's longest pause between retries of a stream YouTube isn't serving yet (seconds).
+const AD_WAIT_RETRY_MAX: u32 = 15;
 
 pub enum Event {
     /// mpv moved on to this video (the first one too).
@@ -430,6 +432,12 @@ pub fn mpv_args(entries: &[Entry], o: &Options, ipc: &str, user_hwdec: bool) -> 
         // drops below max_height to get a friendlier codec.
         a.push(format!("--ytdl-raw-options-append=format-sort=res:{h},fps,+vcodec:avc"));
     }
+    // YouTube can hold a video's streams back for the length of an ad (yt-dlp reports
+    // this as `available_at`, a few seconds away) and answers 403 until then. yt-dlp's
+    // own downloader waits; mpv's ytdl hook doesn't, so mpv gave up at once. ffmpeg
+    // retries a 403 instead, 0, 1, 3, 7 and 15 s apart (26 s in all) before giving up.
+    a.push("--stream-lavf-o-append=reconnect_on_http_error=403".into());
+    a.push(format!("--stream-lavf-o-append=reconnect_delay_max={AD_WAIT_RETRY_MAX}"));
     let langs: Vec<&str> = o.subtitles.split(',').map(str::trim).filter(|l| !l.is_empty()).collect();
     if !langs.is_empty() {
         a.push(format!("--slang={}", langs.join(",")));
@@ -716,6 +724,8 @@ mod tests {
             !a.iter().any(|x| x.starts_with("--speed") || x.starts_with("--slang") || x.contains("proxy") || x.starts_with("--keep-open"))
         );
         assert!(a.contains(&"--ytdl-raw-options-append=format-sort=res:1080,fps,+vcodec:avc".into()));
+        assert!(a.contains(&"--stream-lavf-o-append=reconnect_on_http_error=403".into()), "waits out YouTube's ad hold");
+        assert!(a.contains(&"--stream-lavf-o-append=reconnect_delay_max=15".into()));
         for safe in ["no-exec=", "no-remote-components=", "js-runtimes=deno"] {
             assert!(a.contains(&format!("--ytdl-raw-options-append={safe}")), "missing {safe}");
         }
